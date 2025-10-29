@@ -1,5 +1,5 @@
 ﻿use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum as ClapValueEnum};
 use flate2::read::GzDecoder;
 use indicatif::{ProgressBar, ProgressStyle};
 use regex::Regex;
@@ -13,6 +13,10 @@ struct Cli {
     command: Commands,
     #[arg(short, long)]
     input: Vec<PathBuf>,
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
+    #[arg(long, default_value_t=false)]
+    quiet: bool,
 }
 
 #[derive(Subcommand)]
@@ -22,8 +26,11 @@ enum Commands {
     StatusCodes,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ClapValueEnum)]
 enum TopKind { Paths, Ips, Agents }
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ClapValueEnum)]
+enum Format { Text, Json }
 
 #[derive(Default)]
 struct Counters {
@@ -47,15 +54,17 @@ fn main() -> Result<()> {
     }
     let re = Regex::new(r"^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] \"(?P<method>\S+) (?P<path>\S+) \S+\" (?P<status>\d{3}) (?P<bytes>\d+|-) \"(?P<ref>[^\"]*)\" \"(?P<agent>[^\"]*)\"")?;
     let re = re.expect("invalid regex");
-    let pb = ProgressBar::new(lines.len() as u64);
-    pb.set_style(ProgressStyle::with_template("{spinner:.green} {pos}/{len} {bar:40.cyan/blue} {elapsed}").unwrap());
+    let pb = if cli.quiet { None } else {
+        let pb = ProgressBar::new(lines.len() as u64);
+        pb.set_style(ProgressStyle::with_template("{spinner:.green} {pos}/{len} {bar:40.cyan/blue} {elapsed}").unwrap());
+        Some(pb)
+    };
     let mut c = Counters::default();
-    for l in lines { if let Some(caps) = re.captures(&l) { update_counters(&mut c, &caps); } pb.inc(1); }
-    pb.finish_and_clear();
+    if let Some(pb) = &pb { for l in lines { if let Some(caps) = re.captures(&l) { update_counters(&mut c, &caps); } pb.inc(1); } pb.finish_and_clear(); } else { for l in lines { if let Some(caps) = re.captures(&l) { update_counters(&mut c, &caps); } } }
     match cli.command {
-        Commands::Stats => print_stats(&c),
-        Commands::Top { kind, n } => print_top(&c, kind, n),
-        Commands::StatusCodes => print_status_codes(&c),
+        Commands::Stats => print_stats(&c, matches!(cli.format, Format::Json)),
+        Commands::Top { kind, n } => print_top(&c, kind, n, matches!(cli.format, Format::Json)),
+        Commands::StatusCodes => print_status_codes(&c, matches!(cli.format, Format::Json)),
     }
     Ok(())
 }
@@ -81,7 +90,20 @@ fn update_counters(c: &mut Counters, caps: &regex::Captures) {
     if let Ok(b) = bytes.parse::<u64>() { c.bytes += b; }
 }
 
-fn print_stats(c: &Counters) {
+fn print_stats(c: &Counters, json: bool) {
+    if json {
+        let mut methods: Vec<_> = c.methods.iter().collect();
+        methods.sort_by_key(|(_, v)| std::cmp::Reverse(**v));
+        let methods_obj: std::collections::BTreeMap<_, _> = methods.into_iter().map(|(k,v)| (k.clone(), *v)).collect();
+        let out = serde_json::json!({
+            "requests": c.total,
+            "bytes": c.bytes,
+            "unique_ips": c.ips.len(),
+            "methods": methods_obj,
+        });
+        println!("{}", out);
+        return;
+    }
     println!("requests\t{}", c.total);
     println!("bytes\t{}", c.bytes);
     println!("unique_ips\t{}", c.ips.len());
@@ -91,22 +113,32 @@ fn print_stats(c: &Counters) {
     for (m, n) in methods { println!("  {}\t{}", m, n); }
 }
 
-fn print_top(c: &Counters, kind: TopKind, n: usize) {
+fn print_top(c: &Counters, kind: TopKind, n: usize, json: bool) {
     match kind {
-        TopKind::Paths => print_kv(&c.paths, n),
-        TopKind::Ips => print_kv(&c.ips, n),
-        TopKind::Agents => print_kv(&c.agents, n),
+        TopKind::Paths => print_kv(&c.paths, n, json),
+        TopKind::Ips => print_kv(&c.ips, n, json),
+        TopKind::Agents => print_kv(&c.agents, n, json),
     }
 }
 
-fn print_kv(m: &HashMap<String, u64>, n: usize) {
+fn print_kv(m: &HashMap<String, u64>, n: usize, json: bool) {
     let mut v: Vec<_> = m.iter().collect();
     v.sort_by_key(|(_, v)| std::cmp::Reverse(**v));
+    if json {
+        let arr: Vec<_> = v.into_iter().take(n).map(|(k,c)| serde_json::json!({"key": k, "count": c})).collect();
+        println!("{}", serde_json::Value::Array(arr));
+        return;
+    }
     for (k, c) in v.into_iter().take(n) { println!("{}\t{}", c, k); }
 }
 
-fn print_status_codes(c: &Counters) {
+fn print_status_codes(c: &Counters, json: bool) {
     let mut v: Vec<_> = c.statuses.iter().collect();
     v.sort_by_key(|(k, _)| **k);
+    if json {
+        let arr: Vec<_> = v.into_iter().map(|(code,n)| serde_json::json!({"status": code, "count": n})).collect();
+        println!("{}", serde_json::Value::Array(arr));
+        return;
+    }
     for (code, n) in v { println!("{}\t{}", code, n); }
 }

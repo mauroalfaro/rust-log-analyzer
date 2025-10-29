@@ -13,6 +13,10 @@ cargo run -- --input access.log.1.gz top paths -n 20
 cat access.log | cargo run -- status-codes
 ```
 
+Global flags:
+- `--format {text,json}` unified output format (default: text)
+- `--quiet` to hide progress bars
+
 ## Commands
 - `stats` – totals, bytes, unique IPs, method breakdown
 - `top paths|ips|agents` – top N occurrences
@@ -74,4 +78,4 @@ These examples mirror what the CLI prints, represented as JSON for reference.
 
 ## Notes
 - For custom formats you can point it at stdin after preprocessing
-- Output is tab-separated by default for easy piping to other tools
+- Output is tab-separated by default; use `--format json` for NDJSON
